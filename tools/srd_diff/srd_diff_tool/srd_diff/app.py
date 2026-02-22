@@ -12,6 +12,7 @@ from tkinter import ttk, filedialog, messagebox
 import pandas as pd
 from docx import Document
 import difflib
+from pathlib import Path
 
 # =========================================================
 # ==================== Configuration ======================
@@ -79,6 +80,79 @@ def contains_any(normalized_text: str, tokens: set) -> bool:
 
 def find_exe(name: str) -> Optional[str]:
     return shutil.which(name)
+# =========================================================
+# =================== Preflight Checks ====================
+# =========================================================
+
+def _find_soffice_windows_fallback() -> Optional[str]:
+    """Try common LibreOffice install paths on Windows."""
+    candidates = [
+        r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+def detect_libreoffice() -> Tuple[bool, Optional[str], str]:
+    """
+    Returns: (available, path, message)
+    """
+    soffice = find_exe("soffice") or find_exe("libreoffice")
+    if not soffice and platform.system().lower().startswith("win"):
+        soffice = _find_soffice_windows_fallback()
+
+    if not soffice:
+        return (False, None, "LibreOffice (soffice) not found")
+
+    # Try to get version (not mandatory, but useful info)
+    try:
+        out = subprocess.check_output([soffice, "--version"], stderr=subprocess.STDOUT, text=True, timeout=5)
+        msg = normalize_ws(out)
+    except Exception:
+        msg = "LibreOffice found (version unavailable)"
+    return (True, soffice, msg)
+
+def detect_word_com() -> Tuple[bool, str]:
+    """
+    Detect whether Word COM automation is likely usable (Windows only).
+    We do NOT launch Word here, we only detect pywin32 + Windows.
+    """
+    if not platform.system().lower().startswith("win"):
+        return (False, "Not Windows")
+    try:
+        import win32com.client  # noqa: F401
+        return (True, "pywin32 available (Word COM possible)")
+    except Exception:
+        return (False, "pywin32 not installed (Word COM unavailable)")
+
+def check_environment() -> Dict[str, str]:
+    """
+    Returns a dict of environment checks to display in GUI/logs.
+    """
+    lo_ok, lo_path, lo_msg = detect_libreoffice()
+    word_ok, word_msg = detect_word_com()
+
+    env = {
+        "os": platform.platform(),
+        "python": platform.python_version(),
+        "libreoffice_ok": str(lo_ok),
+        "libreoffice_path": lo_path or "",
+        "libreoffice_msg": lo_msg,
+        "word_com_ok": str(word_ok),
+        "word_com_msg": word_msg,
+    }
+    return env
+
+def can_convert_doc_files(env: Dict[str, str]) -> bool:
+    """
+    For .doc conversion we need LibreOffice or Word COM.
+    """
+    lo_ok = (env.get("libreoffice_ok") == "True")
+    word_ok = (env.get("word_com_ok") == "True")
+    return lo_ok or word_ok
+
 
 def convert_to_docx(src_path: str, workdir: str) -> str:
     ext = os.path.splitext(src_path)[1].lower()
@@ -824,11 +898,35 @@ class SpecDiffApp(tk.Tk):
 
         ttk.Label(frm, text="Fichier Excel de sortie (.xlsx):").grid(row=4, column=0, sticky="w")
         ttk.Entry(frm, textvariable=self.out_xlsx, width=60).grid(row=5, column=0, sticky="we")
-        ttk.Button(frm, text="Changer…", command=self.pick_out).grid(row=5, column=1, sticky="w")
+        ttk.Button(frm, text="Changer…", command=self.pick_out).grid(row=5, column=1, sticky="w") 
+        # ---- Environment status (preflight) ----
+        env_frame = ttk.LabelFrame(frm, text="Environment (preflight)")
+        env_frame.grid(row=6, column=0, columnspan=3, sticky="we", pady=(8, 0))
 
-        self.status = ttk.Label(frm, text="Prêt."); self.status.grid(row=6, column=0, columnspan=3, sticky="w", pady=(12,2))
-        ttk.Button(frm, text="Lancer la comparaison et générer Excel", command=self.run).grid(row=7, column=0, columnspan=3, pady=(8,0))
+        self.env_var = tk.StringVar(value="Not checked yet")
+        ttk.Label(env_frame, textvariable=self.env_var, justify="left").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+
+        # Run a first check at startup
+        self.refresh_environment_status()
+
+
+        self.status = ttk.Label(frm, text="Prêt.")
+        self.status.grid(row=7, column=0, columnspan=3, sticky="w", pady=(12,2))
+
+        ttk.Button(frm, text="Lancer la comparaison et générer Excel", command=self.run)\
+            .grid(row=8, column=0, columnspan=3, pady=(8,0))
+
         for i in range(3): frm.grid_columnconfigure(i, weight=1)
+
+    def refresh_environment_status(self):
+            env = check_environment()
+            lines = [
+                f"OS: {env['os']}",
+                f"Python: {env['python']}",
+                f"LibreOffice: {env['libreoffice_ok']} | {env['libreoffice_msg']}",
+                f"Word COM: {env['word_com_ok']} | {env['word_com_msg']}",
+            ]
+            self.env_var.set("\n".join(lines))
 
     def pick_old(self):
         f = filedialog.askopenfilename(title="Choisir l'ancienne spécification", filetypes=[("Word", "*.doc *.docx *.docm")])
@@ -848,6 +946,21 @@ class SpecDiffApp(tk.Tk):
         old_path = self.old_file.get().strip()
         new_path = self.new_file.get().strip()
         out_xlsx = self.out_xlsx.get().strip()
+        # Refresh environment display at click-time too
+        self.refresh_environment_status()
+
+        env = check_environment()
+
+        # If user selected .doc, ensure we can convert
+        if (old_path.lower().endswith(".doc") or new_path.lower().endswith(".doc")) and not can_convert_doc_files(env):
+            messagebox.showerror(
+                "Preflight failed",
+                "You selected a .doc file but no converter is available.\n\n"
+                "Install LibreOffice (recommended) or install Microsoft Word + pywin32.\n"
+                "LibreOffice status: " + env["libreoffice_msg"]
+            )
+            return
+
 
         if not (old_path and os.path.isfile(old_path)):
             messagebox.showerror("Erreur", "Fichier ancien invalide."); return
