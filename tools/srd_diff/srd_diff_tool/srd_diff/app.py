@@ -13,6 +13,10 @@ import pandas as pd
 from docx import Document
 import difflib
 from pathlib import Path
+import logging
+logger = logging.getLogger("srd_diff")
+
+
 
 # =========================================================
 # ==================== Configuration ======================
@@ -36,14 +40,57 @@ HEADER_KEYS = {
 MAX_CELL_CHARS = 32767
 
 # Debug / log
-DEBUG = True
-LOG_PATH = None  # défini à côté du fichier Excel de sortie
+# =========================================================
+# ======================= Logging =========================
+# =========================================================
+
+def setup_logging(out_xlsx_path: str, level: int = logging.INFO) -> Tuple[logging.Logger, str]:
+    """
+    Configure Python logging:
+    - File log next to output Excel (same folder)
+    - Console log for quick debug in terminal
+
+    Returns: (logger, log_path)
+    """
+    out_dir = os.path.dirname(out_xlsx_path) or os.getcwd()
+    log_path = os.path.join(out_dir, "srd_diff.log")
+
+    logger = logging.getLogger("srd_diff")
+    logger.setLevel(level)
+
+    # Avoid duplicate handlers if user runs multiple times in same session
+    if logger.handlers:
+        for h in list(logger.handlers):
+            logger.removeHandler(h)
+
+    fmt = logging.Formatter("[%(asctime)s] %(levelname)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+
+    # File handler
+    fh = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+    fh.setLevel(level)
+    fh.setFormatter(fmt)
+    logger.addHandler(fh)
+
+    # Console handler (terminal)
+    ch = logging.StreamHandler()
+    ch.setLevel(level)
+    ch.setFormatter(fmt)
+    logger.addHandler(ch)
+
+    logger.info("SRD_Diff log started")
+    logger.info("Output Excel: %s", out_xlsx_path)
+    logger.info("Log file: %s", log_path)
+
+    return logger, log_path
+
+"""DEBUG = True
+LOG_PATH = None  # défini à côté du fichier Excel de sortie"""
 
 # =========================================================
 # ===================== Utilitaires =======================
 # =========================================================
 
-def log_error(msg: str):
+"""def log_error(msg: str):
     if not DEBUG:
         return
     try:
@@ -59,7 +106,7 @@ def init_log(log_path: str):
         with open(log_path, "w", encoding="utf-8") as f:
             f.write(f"SRD_Diff log started at {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
     except Exception:
-        pass
+        pass"""
 
 def normalize_ws(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").strip())
@@ -178,7 +225,7 @@ def convert_to_docx(src_path: str, workdir: str) -> str:
                 if os.path.isfile(out):
                     return out
             except Exception as e:
-                log_error(f"LibreOffice conversion failed: {e}")
+                logger.warning("LibreOffice conversion failed: %s", e)
         if platform.system().lower().startswith("win"):
             try:
                 import win32com.client as win32
@@ -361,7 +408,7 @@ def parse_variables_horizontal(mat: List[List[str]]) -> List[VarEntry]:
                     name = c.strip()
                     break
         if not name:
-            log_error(f"[I/O] Name empty in horizontal row: {row}")
+            logger.warning("[I/O] Name empty in horizontal row: %s", row)
             continue
         rbe_text = ""
         desc     = ""
@@ -396,7 +443,7 @@ def parse_variables_auto(mat: List[List[str]]) -> Tuple[str, List[VarEntry]]:
 
     if max_cols == 3:
         layout = "horizontal"
-        log_error(f"[I/O] Forcing HORIZONTAL (3 cols). Header raw={mat[0]}")
+        logger.info("[I/O] Forcing HORIZONTAL (3 cols). Header raw=%s", mat[0])
         vars_list = parse_variables_horizontal(mat)
         return layout, vars_list
 
@@ -405,18 +452,18 @@ def parse_variables_auto(mat: List[List[str]]) -> Tuple[str, List[VarEntry]]:
     has_desc      = any("desc" in h or "description" in h for h in header_norm)
     if has_data_name and (has_rbe or has_desc):
         layout = "horizontal"
-        log_error(f"[I/O] Header suggests HORIZONTAL. Header raw={mat[0]}")
+        logger.info("[I/O] Header suggests HORIZONTAL. Header raw=%s", mat[0])
         vars_list = parse_variables_horizontal(mat)
         return layout, vars_list
 
     layout = "horizontal"
     vars_list = parse_variables_horizontal(mat)
     if vars_list:
-        log_error(f"[I/O] Parsed HORIZONTAL with weak header. Count={len(vars_list)}")
+        logger.info("[I/O] Parsed HORIZONTAL with weak header. Count=%d", len(vars_list))
         return layout, vars_list
 
     layout = "kv"
-    log_error(f"[I/O] Falling back to KV. Header raw={mat[0]}")
+    logger.info("[I/O] Falling back to KV. Header raw=%s", mat[0])
     vars_list = parse_variables_horizontal(mat)
     return layout, vars_list
 
@@ -493,14 +540,14 @@ def parse_spec(docx_path: str) -> Tuple[Dict[str, HLR], List[GlobalVar], List[Gl
                         hlrs[base_id] = HLR(id=base_id, src_id=src_id)
                     current_base = base_id
                     current_section = None
-                    log_error(f"[HLR] Start: {base_id} | raw='{txt}'")
+                    logger.info("[HLR] Start: %s | raw=%r", base_id, txt)
                     continue
 
             # Fin HLR
             if current_base and style_is(st, HLR_END_STYLES) and txt.strip().startswith("[END_"):
                 h = hlrs[current_base]
                 h.text_norm = normalize_ws(h.text_raw)
-                log_error(f"[HLR] End: {current_base}")
+                logger.info("[HLR] End: %s", current_base)
                 current_base = None
                 current_section = None
                 continue
@@ -508,11 +555,12 @@ def parse_spec(docx_path: str) -> Tuple[Dict[str, HLR], List[GlobalVar], List[Gl
             # Détection I/O par contenu du paragraphe (contains)
             if contains_any(norm_txt, IO_TOKENS_INPUT):
                 current_section = "input"
-                log_error(f"[I/O] Section set to INPUT by para: '{txt}' (module='{current_module}')")
+                logger.info("[I/O] Section set to INPUT by para: %r (module=%r)", txt, current_module)
                 continue
             if contains_any(norm_txt, IO_TOKENS_OUTPUT):
                 current_section = "output"
-                log_error(f"[I/O] Section set to OUTPUT by para: '{txt}' (module='{current_module}')")
+                logger.info("[I/O] Section set to OUTPUT by para: %r (module=%r)", txt, current_module)
+
                 continue
 
             # Texte libre du HLR
@@ -527,11 +575,16 @@ def parse_spec(docx_path: str) -> Tuple[Dict[str, HLR], List[GlobalVar], List[Gl
             # TABLE
             mat = table_to_matrix(block)
             if not mat or not mat[0]:
-                log_error(f"[I/O] Empty/invalid table; module='{current_module}', HLR='{current_base}'")
+                logger.warning("[I/O] Empty/invalid table; module=%r, HLR=%r", current_module, current_base)
+
                 continue
 
             layout, vars_list = parse_variables_auto(mat)
-            log_error(f"[I/O] Table parsed layout={layout}; count={len(vars_list)}; module='{current_module}', section='{current_section}', HLR='{current_base}'")
+            logger.info(
+                        "[I/O] Table parsed layout=%s; count=%d; module=%r, section=%r, HLR=%r",
+                        layout, len(vars_list), current_module, current_section, current_base
+                    )
+
 
             if not vars_list:
                 continue
@@ -564,17 +617,20 @@ def parse_spec(docx_path: str) -> Tuple[Dict[str, HLR], List[GlobalVar], List[Gl
                         hlrs[current_base].inputs.extend(vars_list)
                     else:
                         global_inputs.extend([GlobalVar(module=mod, **vars(v)) for v in vars_list])
-                    log_error(f"[I/O] Inferred INPUT; module='{mod}', HLR='{current_base}'")
+                    logger.info("[I/O] Inferred INPUT; module=%r, HLR=%r", mod, current_base)
+
                 elif inferred == "output":
                     if current_base:
                         hlrs[current_base].outputs.extend(vars_list)
                     else:
                         global_outputs.extend([GlobalVar(module=mod, **vars(v)) for v in vars_list])
-                    log_error(f"[I/O] Inferred OUTPUT; module='{mod}', HLR='{current_base}'")
+                    logger.info("[I/O] Inferred OUTPUT; module=%r, HLR=%r", mod, current_base)
+
                 else:
                     # défaut OUTPUT global pour ne pas perdre
                     global_outputs.extend([GlobalVar(module=mod, **vars(v)) for v in vars_list])
-                    log_error(f"[I/O] Default OUTPUT; module='{mod}', HLR='{current_base}'")
+                    logger.warning("[I/O] Default OUTPUT used (section unknown); module=%r, HLR=%r", mod, current_base)
+
 
     # Normalisation finale
     for h in hlrs.values():
@@ -784,12 +840,14 @@ def safe_write_rich(ws, row, col, args, cell_fmt, plain_text_if_fail=""):
         return ws.write_rich_string(row, col, *args, cell_fmt)
     except Exception as e:
         tb = traceback.format_exc()
-        log_error(f"write_rich_string error at ({row},{col}): {e}\n{tb}")
+        logger.exception("write_rich_string error at (%d,%d): %s", row, col, e)
+
         try:
             ws.write(row, col, scrub_text(plain_text_if_fail), cell_fmt)
         except Exception as e2:
             tb2 = traceback.format_exc()
-            log_error(f"fallback write error at ({row},{col}): {e2}\n{tb2}")
+            logger.exception("fallback write error at (%d,%d): %s", row, col, e2)
+
             ws.write(row, col, scrub_text(plain_text_if_fail))
 
 # =========================================================
@@ -942,7 +1000,7 @@ class SpecDiffApp(tk.Tk):
         if f: self.out_xlsx.set(f)
 
     def run(self):
-        global LOG_PATH
+        #global LOG_PATH
         old_path = self.old_file.get().strip()
         new_path = self.new_file.get().strip()
         out_xlsx = self.out_xlsx.get().strip()
@@ -969,36 +1027,51 @@ class SpecDiffApp(tk.Tk):
         if not out_xlsx.lower().endswith(".xlsx"):
             messagebox.showerror("Erreur", "Le rapport doit se terminer par .xlsx."); return
 
-        LOG_PATH = os.path.join(os.path.dirname(out_xlsx) or os.getcwd(), "srd_diff.log")
-        init_log(LOG_PATH)
-        log_error(f"Running with old='{old_path}', new='{new_path}', out='{out_xlsx}'")
+        logger, log_path = setup_logging(out_xlsx, level=logging.INFO)
+        logger.info("Running with old='%s', new='%s', out='%s'", old_path, new_path, out_xlsx)
+
 
         try:
             self.status.config(text="Conversion et parsing en cours…"); self.update_idletasks()
             with tempfile.TemporaryDirectory() as tmp:
                 old_docx = convert_to_docx(old_path, tmp)
                 new_docx = convert_to_docx(new_path, tmp)
-                log_error(f"Converted: old='{old_docx}', new='{new_docx}'")
+                logger.info("Converted: old='%s', new='%s'", old_docx, new_docx)
+                #log_error(f"Converted: old='{old_docx}', new='{new_docx}'")
 
                 old_hlrs, old_gin, old_gout = parse_spec(old_docx)
                 new_hlrs, new_gin, new_gout = parse_spec(new_docx)
-                log_error(f"HLR counts: old={len(old_hlrs)}, new={len(new_hlrs)}; global IN old/new={len(old_gin)}/{len(new_gin)}; global OUT old/new={len(old_gout)}/{len(new_gout)}")
+                logger.info(
+                    "HLR counts: old=%d, new=%d; global IN old/new=%d/%d; global OUT old/new=%d/%d",
+                    len(old_hlrs), len(new_hlrs),
+                    len(old_gin), len(new_gin),
+                    len(old_gout), len(new_gout)
+                            )
+                #log_error(f"HLR counts: old={len(old_hlrs)}, new={len(new_hlrs)}; global IN old/new={len(old_gin)}/{len(new_gin)}; global OUT old/new={len(old_gout)}/{len(new_gout)}")
 
                 self.status.config(text="Calcul des différences…"); self.update_idletasks()
                 df_hlr, df_in, df_out, hlr_text_pairs = diff_hlrs(old_hlrs, new_hlrs)
                 df_gin = diff_global_vars(old_gin, new_gin)
                 df_gout = diff_global_vars(old_gout, new_gout)
-                log_error(f"Diff sizes: HLR={len(df_hlr)}, IN={len(df_in)}, OUT={len(df_out)}, GIN={len(df_gin)}, GOUT={len(df_gout)}, TXT={len(hlr_text_pairs)}")
+                logger.info(
+                        "Diff sizes: HLR=%d, IN=%d, OUT=%d, GIN=%d, GOUT=%d, TXT=%d",
+                        len(df_hlr), len(df_in), len(df_out), len(df_gin), len(df_gout), len(hlr_text_pairs)
+                            )
+                #log_error(f"Diff sizes: HLR={len(df_hlr)}, IN={len(df_in)}, OUT={len(df_out)}, GIN={len(df_gin)}, GOUT={len(df_gout)}, TXT={len(hlr_text_pairs)}")
 
                 self.status.config(text="Écriture Excel…"); self.update_idletasks()
                 write_excel_with_hlr_rich(out_xlsx, df_hlr, df_in, df_out, df_gin, df_gout, hlr_text_pairs)
 
             self.status.config(text=f"Terminé. Rapport: {out_xlsx}")
-            messagebox.showinfo("Succès", f"Rapport généré:\n{out_xlsx}\nLog:\n{LOG_PATH}")
+            messagebox.showinfo("Succès", f"Rapport généré:\n{out_xlsx}\nLog:\n{log_path}")
+            #messagebox.showinfo("Succès", f"Rapport généré:\n{out_xlsx}\nLog:\n{LOG_PATH}")
         except Exception as e:
-            tb = traceback.format_exc()
+            logger.exception("Unhandled exception: %s", e)
+            messagebox.showerror("Erreur", f"Une erreur est survenue:\n{e}\nVoir le log:\n{log_path}")
+
+            """tb = traceback.format_exc()
             log_error(f"Exception: {e}\n{tb}")
-            messagebox.showerror("Erreur", f"Une erreur est survenue:\n{e}\nVoir le log:\n{LOG_PATH}")
+            messagebox.showerror("Erreur", f"Une erreur est survenue:\n{e}\nVoir le log:\n{LOG_PATH}")"""
 
 def main():
     app = SpecDiffApp()
