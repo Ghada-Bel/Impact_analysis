@@ -1,0 +1,15 @@
+{
+  "hlr_start_styles": ["exi_id"],
+  "hlr_end_styles": ["exi_balise_fin"],
+  "trace_styles": ["exi_trace"],
+  "heading_styles": ["heading 3", "heading 4", "titre 3", "titre 4", "exi_section_title"],
+
+  "io_tokens_input": ["input data", "input", "inputs", "donnees d entree", "donnees entree", "donnees dentree"],
+  "io_tokens_output": ["output data", "output", "outputs", "donnees de sortie", "donnees sortie"],
+
+  "header_keys": {
+    "name": ["data name", "name", "variable", "signal", "param", "champ", "identifier", "id", "signal name", "nom"],
+    "rbe":  ["rbe data", "rbe", "rbe datas", "rbe info"],
+    "desc": ["desc", "description", "comment", "remarks", "note", "notes"]
+  }
+}
