@@ -1,0 +1,13 @@
+# ===== Core data processing =====
+pandas>=2.0
+openpyxl>=3.1
+XlsxWriter>=3.1
+
+# ===== Word document parsing =====
+python-docx>=1.1
+
+# ===== CLI color/logging (if used in SRD_Diff) =====
+colorama>=0.4
+
+# ===== Optional but recommended =====
+lxml>=5.0
